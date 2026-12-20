@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Unified session lister for Antigravity (AGY), Claude Code (CC), and Kiro CLI (KIRO).
+
+Displays recent sessions across tools in one chronological timeline using
+the shared `[DD/MM HH:MM]` format (customizable via `AI_SESSION_DATE_FORMAT`).
+
+Cross-platform & Windows+WSL overrides:
+  AGY_CONFIG_DIR     Path to Antigravity config dir (default: ~/.gemini/config)
+  CLAUDE_CONFIG_DIR  Path to Claude Code config dir (default: ~/.claude)
+  KIRO_DATA_DIR      Path to Kiro CLI data dir (default: ~/.local/share/kiro-cli)
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import urllib.request
+
+DEFAULT_DATE_FORMAT = "[%d/%m %H:%M]"
+DATE_FORMAT = os.environ.get("AI_SESSION_DATE_FORMAT") or DEFAULT_DATE_FORMAT
+
+AGY_CONFIG_DIR = Path(os.environ.get("AGY_CONFIG_DIR") or (Path.home() / ".gemini" / "config")).expanduser()
+CLAUDE_CONFIG_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+AGY_CACHE_PATH = AGY_CONFIG_DIR / "hooks" / "agy-sessions-cache.json"
+
+PREFIX_RE = re.compile(
+    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]|\[\d{2}/\d{2}/\d{2}\])\s*"
+)
+
+
+def default_kiro_data_dir() -> Path:
+    if os.environ.get("KIRO_DATA_DIR"):
+        return Path(os.environ["KIRO_DATA_DIR"]).expanduser()
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            return Path(local_app) / "kiro-cli"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "kiro-cli"
+    return Path.home() / ".local" / "share" / "kiro-cli"
+
+
+def parse_iso_local(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    cleaned = ts.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    cleaned = re.sub(r"(\.\d{6})\d+", r"\1", cleaned)
+    try:
+        dt = datetime.fromisoformat(cleaned)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone()
+    except ValueError:
+        return None
+
+
+def fetch_agy_live() -> list[dict] | None:
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    if not ls_addr or not csrf:
+        return None
+    try:
+        items = []
+        page_token = ""
+        while True:
+            req_body = {"pageSize": 100, "includeArchived": True}
+            if page_token:
+                req_body["pageToken"] = page_token
+            req = urllib.request.Request(
+                f"http://{ls_addr}/product.v1.ConversationService/ListConversations",
+                data=json.dumps(req_body).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Connect-Protocol-Version": "1",
+                    "x-antigravity-csrf-token": csrf,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for conv in data.get("conversations") or []:
+                meta = conv.get("metadata") or {}
+                ann = conv.get("annotations") or {}
+                state = conv.get("state") or {}
+                if meta.get("parentConversationId"):
+                    continue
+                items.append(
+                    {
+                        "id": conv.get("id", ""),
+                        "title": (ann.get("title") or state.get("summary") or "").strip(),
+                        "projectId": meta.get("projectId", ""),
+                        "createTime": meta.get("createTime", ""),
+                        "updateTime": state.get("updateTime", ""),
+                        "archived": bool(ann.get("archived", False)),
+                        "pinned": bool(ann.get("pinned", False)),
+                    }
+                )
+            page_token = data.get("nextPageToken") or ""
+            if not page_token:
+                break
+        try:
+            AGY_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = AGY_CACHE_PATH.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"updatedAt": datetime.now().astimezone().isoformat(), "conversations": items},
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(AGY_CACHE_PATH)
+        except Exception:
+            pass
+        return items
+    except Exception:
+        return None
+
+
+def load_agy_project_names() -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    proj_dir = AGY_CONFIG_DIR / "projects"
+    if not proj_dir.is_dir():
+        return mapping
+    for p in proj_dir.glob("*.json"):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            pid = data.get("id") or p.stem
+            name = data.get("name")
+            if pid and name:
+                mapping[str(pid)] = str(name)
+        except Exception:
+            continue
+    return mapping
+
+
+def load_agy_sessions(include_archived: bool) -> list[dict]:
+    raw = fetch_agy_live()
+    if raw is None and AGY_CACHE_PATH.is_file():
+        try:
+            raw = json.loads(AGY_CACHE_PATH.read_text(encoding="utf-8")).get("conversations") or []
+        except Exception:
+            raw = []
+    if not raw:
+        return []
+
+    proj_names = load_agy_project_names()
+    out = []
+    for c in raw:
+        if not include_archived and c.get("archived"):
+            continue
+        create_dt = parse_iso_local(c.get("createTime")) or parse_iso_local(c.get("updateTime"))
+        update_dt = parse_iso_local(c.get("updateTime")) or create_dt
+        if not create_dt:
+            continue
+        raw_proj = c.get("projectId") or ""
+        if not raw_proj or raw_proj == "outside-of-project":
+            proj = "-"
+        else:
+            proj = proj_names.get(raw_proj, raw_proj)
+        title = PREFIX_RE.sub("", c.get("title") or "(untitled)").strip()
+        out.append(
+            {
+                "tool": "AGY",
+                "id": c.get("id", ""),
+                "project": proj,
+                "title": title,
+                "create_dt": create_dt,
+                "sort_dt": update_dt or create_dt,
+                "archived": bool(c.get("archived", False)),
+            }
+        )
+    return out
+
+
+def decode_claude_project(dirname: str) -> str:
+    cleaned = dirname.strip("-")
+    parts = [p for p in cleaned.split("-") if p]
+    if not parts:
+        return "-"
+    home_parts = [p for p in str(Path.home()).replace("\\", "/").strip("/").split("/") if p]
+    if parts[: len(home_parts)] == home_parts:
+        parts = parts[len(home_parts) :]
+    if parts and parts[0] in ("development", "dev", "projects", "code", "src") and len(parts) > 1:
+        parts = parts[1:]
+    return "/".join(parts) if parts else "~"
+
+
+def load_claude_sessions(max_scan: int = 80) -> list[dict]:
+    pattern = str(CLAUDE_CONFIG_DIR / "projects" / "*" / "*.jsonl")
+    files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)[:max_scan]
+    out = []
+    for f in files:
+        p = Path(f)
+        custom_title = None
+        ai_title = None
+        first_dt = None
+        last_dt = None
+        try:
+            with p.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    ts = obj.get("timestamp")
+                    if isinstance(ts, str):
+                        parsed = parse_iso_local(ts)
+                        if parsed is not None:
+                            if first_dt is None:
+                                first_dt = parsed
+                            last_dt = parsed
+                    t = obj.get("type")
+                    if t == "custom-title" and obj.get("customTitle"):
+                        custom_title = str(obj["customTitle"]).strip()
+                    elif t == "ai-title" and obj.get("aiTitle"):
+                        ai_title = str(obj["aiTitle"]).strip()
+        except Exception:
+            continue
+
+        title = custom_title or ai_title
+        if not title:
+            continue
+        mtime_dt = datetime.fromtimestamp(p.stat().st_mtime).astimezone()
+        create_dt = first_dt or mtime_dt
+        sort_dt = last_dt or create_dt
+        title = PREFIX_RE.sub("", title).strip()
+        out.append(
+            {
+                "tool": "CC",
+                "id": p.stem,
+                "project": decode_claude_project(p.parent.name),
+                "title": title,
+                "create_dt": create_dt,
+                "sort_dt": sort_dt,
+                "archived": False,
+            }
+        )
+    return out
+
+
+def extract_kiro_title(raw_value: str) -> str:
+    try:
+        data = json.loads(raw_value)
+    except Exception:
+        return "(kiro session)"
+    if isinstance(data, dict):
+        for key in ("title", "name", "summary"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        history = data.get("history") or data.get("messages") or []
+        if isinstance(history, list):
+            for entry in history:
+                if isinstance(entry, list) and entry:
+                    entry = entry[0]
+                if isinstance(entry, dict):
+                    user = entry.get("user") or entry
+                    content = user.get("content") if isinstance(user, dict) else None
+                    if isinstance(content, dict):
+                        prompt = content.get("Prompt") or content.get("prompt")
+                        if isinstance(prompt, dict) and isinstance(prompt.get("prompt"), str):
+                            return prompt["prompt"].strip().splitlines()[0]
+                    elif isinstance(content, str) and content.strip():
+                        return content.strip().splitlines()[0]
+    return "(kiro session)"
+
+
+def load_kiro_sessions(max_scan: int = 50) -> list[dict]:
+    db_path = default_kiro_data_dir() / "data.sqlite3"
+    if not db_path.is_file():
+        return []
+    out = []
+    try:
+        uri = f"{db_path.as_uri()}?mode=ro"
+        con = sqlite3.connect(uri, uri=True, timeout=1.0)
+        try:
+            rows = con.execute(
+                "SELECT key, conversation_id, value, created_at, updated_at "
+                "FROM conversations_v2 ORDER BY updated_at DESC LIMIT ?",
+                (max_scan,),
+            ).fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return []
+
+    for key, conv_id, value, created_ms, updated_ms in rows:
+        try:
+            create_dt = datetime.fromtimestamp(created_ms / 1000.0, tz=timezone.utc).astimezone()
+            update_dt = datetime.fromtimestamp(updated_ms / 1000.0, tz=timezone.utc).astimezone()
+        except Exception:
+            continue
+        proj = Path(str(key)).name if key else "-"
+        title = PREFIX_RE.sub("", extract_kiro_title(str(value))).strip()
+        out.append(
+            {
+                "tool": "KIRO",
+                "id": str(conv_id),
+                "project": proj or "-",
+                "title": title,
+                "create_dt": create_dt,
+                "sort_dt": update_dt,
+                "archived": False,
+            }
+        )
+    return out
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="List Antigravity, Claude Code, and Kiro CLI sessions together."
+    )
+    parser.add_argument("-n", "--limit", type=int, default=20, help="Max sessions to show (default: 20)")
+    parser.add_argument(
+        "--tool",
+        choices=["agy", "cc", "kiro", "all"],
+        default="all",
+        help="Filter by tool",
+    )
+    parser.add_argument("-p", "--project", default="", help="Filter by project or title substring")
+    parser.add_argument("-a", "--all", action="store_true", help="Include archived Antigravity chats")
+    args = parser.parse_args()
+
+    sessions: list[dict] = []
+    if args.tool in ("all", "agy"):
+        sessions.extend(load_agy_sessions(include_archived=args.all))
+    if args.tool in ("all", "cc"):
+        sessions.extend(load_claude_sessions())
+    if args.tool in ("all", "kiro"):
+        sessions.extend(load_kiro_sessions())
+
+    if args.project:
+        needle = args.project.lower()
+        sessions = [s for s in sessions if needle in s["project"].lower() or needle in s["title"].lower()]
+
+    sessions.sort(key=lambda s: s["sort_dt"], reverse=True)
+    sessions = sessions[: args.limit]
+
+    if not sessions:
+        print("No sessions found.")
+        return 0
+
+    use_color = sys.stdout.isatty() and os.name != "nt"
+    colors = {
+        "AGY": "\033[36m" if use_color else "",
+        "CC": "\033[33m" if use_color else "",
+        "KIRO": "\033[35m" if use_color else "",
+    }
+    c_dim = "\033[2m" if use_color else ""
+    c_rst = "\033[0m" if use_color else ""
+
+    for s in sessions:
+        ts = s["create_dt"].strftime(DATE_FORMAT)
+        badge = f"{colors.get(s['tool'], '')}{s['tool']:<4}{c_rst}"
+        proj = s["project"][:14]
+        title = s["title"]
+        if len(title) > 56:
+            title = title[:53] + "..."
+        if s["tool"] == "CC":
+            extra = f"{c_dim}claude --resume {s['id'][:8]}{c_rst}"
+        elif s["tool"] == "KIRO":
+            extra = f"{c_dim}kiro-cli --resume-id {s['id']}{c_rst}"
+        elif s["archived"]:
+            extra = f"{c_dim}(archived){c_rst}"
+        else:
+            extra = ""
+        print(f"{ts}  {badge}  {proj:<14}  {title}  {extra}".rstrip())
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

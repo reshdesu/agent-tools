@@ -1,0 +1,11 @@
+{
+  "prefix-chat-date": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ~/.gemini/config/hooks/prefix-chat-date.py",
+        "timeout": 10
+      }
+    ]
+  }
+}
