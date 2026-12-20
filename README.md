@@ -4,6 +4,14 @@ Standardized `[DD/MM HH:MM]` session naming across **Antigravity** and **Claude 
 
 Zero external dependencies — pure Python 3 standard library. Works on **Linux**, **macOS**, **WSL**, and **native Windows**.
 
+## Support matrix
+
+| Tool | Auto-naming hook | Unified `ai-sessions` timeline | Backfill | Where it lives |
+| :--- | :---: | :---: | :---: | :--- |
+| **Antigravity** | Yes (`PreInvocation`) | Yes (`AGY`) | Yes | `antigravity/` + `bin/ai-sessions` |
+| **Claude Code** | Yes (`Stop`) | Yes (`CC`) | Yes | `claude-code/` + `bin/ai-sessions` |
+| **Kiro CLI** | — *(read-only SQLite)* | Yes (`KIRO`) | — | `bin/ai-sessions` |
+
 ## What it does
 
 1. **Antigravity auto-naming** (`antigravity/prefix-chat-date.py`)
