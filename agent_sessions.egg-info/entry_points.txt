@@ -1,0 +1,3 @@
+[console_scripts]
+agent-sessions-install = agent_sessions.installer:main
+ai-sessions = agent_sessions.cli:main

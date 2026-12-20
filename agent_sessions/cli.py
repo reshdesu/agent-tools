@@ -2,7 +2,8 @@
 """Unified session lister for Antigravity (AGY), Claude Code (CC), and Kiro CLI (KIRO).
 
 Displays recent sessions across tools in one chronological timeline using
-the shared `[DD/MM HH:MM]` format (customizable via `AI_SESSION_DATE_FORMAT`).
+the shared `[DD/MM HH:MM]` format (auto-adding `/YY` for prior years, or
+customizable via `AI_SESSION_DATE_FORMAT`).
 
 Cross-platform & Windows+WSL overrides:
   AGY_CONFIG_DIR     Path to Antigravity config dir (default: ~/.gemini/config)
@@ -14,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import glob
 import json
 import os
 from pathlib import Path
@@ -24,27 +24,61 @@ import sys
 import urllib.request
 
 DEFAULT_DATE_FORMAT = "[%d/%m %H:%M]"
-DATE_FORMAT = os.environ.get("AI_SESSION_DATE_FORMAT") or DEFAULT_DATE_FORMAT
+PRIOR_YEAR_DATE_FORMAT = "[%d/%m/%y %H:%M]"
+CUSTOM_DATE_FORMAT = os.environ.get("AI_SESSION_DATE_FORMAT") or ""
+DATE_FORMAT = CUSTOM_DATE_FORMAT or DEFAULT_DATE_FORMAT
 
-AGY_CONFIG_DIR = Path(os.environ.get("AGY_CONFIG_DIR") or (Path.home() / ".gemini" / "config")).expanduser()
-CLAUDE_CONFIG_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+AGY_CONFIG_DIR = Path(
+    os.environ.get("AGY_CONFIG_DIR") or (Path.home() / ".gemini" / "config")
+).expanduser()
+CLAUDE_CONFIG_DIR = Path(
+    os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")
+).expanduser()
 AGY_CACHE_PATH = AGY_CONFIG_DIR / "hooks" / "agy-sessions-cache.json"
 
 PREFIX_RE = re.compile(
-    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]|\[\d{2}/\d{2}/\d{2}\])\s*"
+    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]|\[\d{2}/\d{2}/\d{2}(?:\s+\d{2}:\d{2})?\])\s*"
 )
+
+
+def path_basename(raw_path: str) -> str:
+    """Extract the final path component safely across POSIX and Windows paths."""
+    cleaned = raw_path.strip().rstrip("/\\")
+    if not cleaned:
+        return "-"
+    parts = [p for p in re.split(r"[\\/]", cleaned) if p]
+    return parts[-1] if parts else "-"
+
+
+def strip_known_prefix(title: str, create_dt: datetime) -> str:
+    """Strip any matching custom or built-in timestamp prefix from a title."""
+    t = title.strip()
+    expected = create_dt.strftime(DATE_FORMAT)
+    if t.startswith(f"{expected} "):
+        t = t[len(expected) + 1 :].strip()
+    elif t == expected:
+        return ""
+    return PREFIX_RE.sub("", t).strip()
+
+
+def format_display_ts(create_dt: datetime, current_year: int) -> str:
+    if CUSTOM_DATE_FORMAT:
+        return create_dt.strftime(CUSTOM_DATE_FORMAT)
+    if create_dt.year != current_year:
+        return create_dt.strftime(PRIOR_YEAR_DATE_FORMAT)
+    return create_dt.strftime(DEFAULT_DATE_FORMAT)
 
 
 def default_kiro_data_dir() -> Path:
     if os.environ.get("KIRO_DATA_DIR"):
-        return Path(os.environ["KIRO_DATA_DIR"]).expanduser()
+        return Path(os.environ["KIRO_DATA_DIR"]).expanduser().resolve()
     if os.name == "nt":
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "kiro-cli"
+            return (Path(local_app) / "kiro-cli").resolve()
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "kiro-cli"
-    return Path.home() / ".local" / "share" / "kiro-cli"
+        return (Path.home() / "Library" / "Application Support" / "kiro-cli").resolve()
+    return (Path.home() / ".local" / "share" / "kiro-cli").resolve()
 
 
 def parse_iso_local(ts: str | None) -> datetime | None:
@@ -166,7 +200,7 @@ def load_agy_sessions(include_archived: bool) -> list[dict]:
             proj = "-"
         else:
             proj = proj_names.get(raw_proj, raw_proj)
-        title = PREFIX_RE.sub("", c.get("title") or "(untitled)").strip()
+        title = strip_known_prefix(c.get("title") or "(untitled)", create_dt) or "(untitled)"
         out.append(
             {
                 "tool": "AGY",
@@ -186,24 +220,50 @@ def decode_claude_project(dirname: str) -> str:
     parts = [p for p in cleaned.split("-") if p]
     if not parts:
         return "-"
-    home_parts = [p for p in str(Path.home()).replace("\\", "/").strip("/").split("/") if p]
-    if parts[: len(home_parts)] == home_parts:
+    home_str = str(Path.home()).replace("\\", "/").replace(":", "")
+    home_parts = [p for p in home_str.strip("/").split("/") if p]
+    if [p.lower() for p in parts[: len(home_parts)]] == [p.lower() for p in home_parts]:
         parts = parts[len(home_parts) :]
-    if parts and parts[0] in ("development", "dev", "projects", "code", "src") and len(parts) > 1:
+    if parts and parts[0].lower() in ("development", "dev", "projects", "code", "src") and len(parts) > 1:
         parts = parts[1:]
     return "/".join(parts) if parts else "~"
 
 
+def extract_claude_user_text(obj: dict) -> str | None:
+    if obj.get("type") != "user" or obj.get("isSidechain"):
+        return None
+    msg = obj.get("message")
+    if not isinstance(msg, dict):
+        return None
+    content = msg.get("content")
+    text = ""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                text = block["text"]
+                break
+    text = text.strip()
+    if not text or text.startswith("<"):
+        return None
+    return text.splitlines()[0].strip()
+
+
 def load_claude_sessions(max_scan: int = 80) -> list[dict]:
-    pattern = str(CLAUDE_CONFIG_DIR / "projects" / "*" / "*.jsonl")
-    files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)[:max_scan]
+    projects_dir = CLAUDE_CONFIG_DIR / "projects"
+    if not projects_dir.is_dir():
+        return []
+    files = sorted(projects_dir.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:max_scan]
     out = []
-    for f in files:
-        p = Path(f)
+    for p in files:
         custom_title = None
         ai_title = None
+        fallback_prompt = None
+        cwd_val = None
         first_dt = None
         last_dt = None
+        saw_sidechain_only = True
         try:
             with p.open("r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -213,6 +273,10 @@ def load_claude_sessions(max_scan: int = 80) -> list[dict]:
                         obj = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    if obj.get("isSidechain") is False:
+                        saw_sidechain_only = False
+                    if cwd_val is None and isinstance(obj.get("cwd"), str) and obj["cwd"].strip():
+                        cwd_val = obj["cwd"].strip()
                     ts = obj.get("timestamp")
                     if isinstance(ts, str):
                         parsed = parse_iso_local(ts)
@@ -225,21 +289,24 @@ def load_claude_sessions(max_scan: int = 80) -> list[dict]:
                         custom_title = str(obj["customTitle"]).strip()
                     elif t == "ai-title" and obj.get("aiTitle"):
                         ai_title = str(obj["aiTitle"]).strip()
+                    elif fallback_prompt is None and t == "user":
+                        fallback_prompt = extract_claude_user_text(obj)
         except Exception:
             continue
 
-        title = custom_title or ai_title
+        title = custom_title or ai_title or (None if saw_sidechain_only else fallback_prompt)
         if not title:
             continue
         mtime_dt = datetime.fromtimestamp(p.stat().st_mtime).astimezone()
         create_dt = first_dt or mtime_dt
         sort_dt = last_dt or create_dt
-        title = PREFIX_RE.sub("", title).strip()
+        title = strip_known_prefix(title, create_dt) or "(untitled)"
+        project = path_basename(cwd_val) if cwd_val else decode_claude_project(p.parent.name)
         out.append(
             {
                 "tool": "CC",
                 "id": p.stem,
-                "project": decode_claude_project(p.parent.name),
+                "project": project,
                 "title": title,
                 "create_dt": create_dt,
                 "sort_dt": sort_dt,
@@ -276,14 +343,28 @@ def extract_kiro_title(raw_value: str) -> str:
     return "(kiro session)"
 
 
+def open_sqlite_readonly(db_path: Path) -> sqlite3.Connection:
+    """Open SQLite read-only with fallbacks for UNC/WSL/DrvFS paths."""
+    resolved = db_path.resolve()
+    try:
+        uri = f"{resolved.as_uri()}?mode=ro"
+        return sqlite3.connect(uri, uri=True, timeout=1.0)
+    except (ValueError, sqlite3.OperationalError):
+        pass
+    try:
+        uri = f"{resolved.as_uri()}?mode=ro&immutable=1"
+        return sqlite3.connect(uri, uri=True, timeout=1.0)
+    except (ValueError, sqlite3.OperationalError):
+        return sqlite3.connect(str(resolved), timeout=1.0)
+
+
 def load_kiro_sessions(max_scan: int = 50) -> list[dict]:
     db_path = default_kiro_data_dir() / "data.sqlite3"
     if not db_path.is_file():
         return []
     out = []
     try:
-        uri = f"{db_path.as_uri()}?mode=ro"
-        con = sqlite3.connect(uri, uri=True, timeout=1.0)
+        con = open_sqlite_readonly(db_path)
         try:
             rows = con.execute(
                 "SELECT key, conversation_id, value, created_at, updated_at "
@@ -301,13 +382,13 @@ def load_kiro_sessions(max_scan: int = 50) -> list[dict]:
             update_dt = datetime.fromtimestamp(updated_ms / 1000.0, tz=timezone.utc).astimezone()
         except Exception:
             continue
-        proj = Path(str(key)).name if key else "-"
-        title = PREFIX_RE.sub("", extract_kiro_title(str(value))).strip()
+        proj = path_basename(str(key)) if key else "-"
+        title = strip_known_prefix(extract_kiro_title(str(value)), create_dt) or "(kiro session)"
         out.append(
             {
                 "tool": "KIRO",
                 "id": str(conv_id),
-                "project": proj or "-",
+                "project": proj,
                 "title": title,
                 "create_dt": create_dt,
                 "sort_dt": update_dt,
@@ -351,7 +432,9 @@ def main() -> int:
         print("No sessions found.")
         return 0
 
-    use_color = sys.stdout.isatty() and os.name != "nt"
+    use_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    if use_color and os.name == "nt":
+        os.system("")  # Enable VT100 ANSI escapes in Windows 10/11 terminals
     colors = {
         "AGY": "\033[36m" if use_color else "",
         "CC": "\033[33m" if use_color else "",
@@ -359,9 +442,10 @@ def main() -> int:
     }
     c_dim = "\033[2m" if use_color else ""
     c_rst = "\033[0m" if use_color else ""
+    current_year = datetime.now().astimezone().year
 
     for s in sessions:
-        ts = s["create_dt"].strftime(DATE_FORMAT)
+        ts = format_display_ts(s["create_dt"], current_year)
         badge = f"{colors.get(s['tool'], '')}{s['tool']:<4}{c_rst}"
         proj = s["project"][:14]
         title = s["title"]
@@ -375,7 +459,7 @@ def main() -> int:
             extra = f"{c_dim}(archived){c_rst}"
         else:
             extra = ""
-        print(f"{ts}  {badge}  {proj:<14}  {title}  {extra}".rstrip())
+        print(f"{ts:<16}  {badge}  {proj:<14}  {title}  {extra}".rstrip())
 
     return 0
 

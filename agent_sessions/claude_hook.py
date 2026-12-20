@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
 """Claude Code Stop hook + backfill helper to prefix session titles with a timestamp.
 
+Standalone zero-dependency script (copied to ~/.claude/hooks/prefix-claude-date.py).
 Default format: `[DD/MM HH:MM] Title` (24-hour local creation time).
-Customize via `AI_SESSION_DATE_FORMAT` (strftime format, e.g. `[%Y-%m-%d %H:%M]`).
-
-Hook mode (stdin JSON from Claude Code `Stop` event):
-  Reads `session_id` and `transcript_path`, finds the session's creation time
-  and latest `custom-title` / `ai-title`, and appends a `custom-title` record
-  if not already dated.
-
-CLI mode:
-  --backfill [--days N] [--migrate] [--dry-run]   Prefix existing Claude Code sessions.
+Customize via `AI_SESSION_DATE_FORMAT` (any Python strftime format).
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timedelta, timezone
-import glob
 import json
 import os
 from pathlib import Path
@@ -28,7 +20,7 @@ DEFAULT_DATE_FORMAT = "[%d/%m %H:%M]"
 DATE_FORMAT = os.environ.get("AI_SESSION_DATE_FORMAT") or DEFAULT_DATE_FORMAT
 
 NEW_PREFIX_RE = re.compile(
-    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\])(?:\s|$)"
+    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]|\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}\])(?:\s|$)"
 )
 OLD_PREFIX_RE = re.compile(
     r"^(?:\[\d{2}/\d{2}/\d{2}(?:\s+\d{2}:\d{2})?\]|\d{2}/\d{2}/\d{2}|\[\d{4}-\d{2}-\d{2}\]|\d{4}-\d{2}-\d{2})(?:\s*-\s*|\s+)"
@@ -103,7 +95,10 @@ def maybe_prefix_transcript(
     if not base_title:
         return False, "no title yet"
 
-    if NEW_PREFIX_RE.match(base_title):
+    prefix = create_dt.strftime(DATE_FORMAT)
+
+    # Idempotent for any custom AI_SESSION_DATE_FORMAT as well as built-in formats
+    if base_title == prefix or base_title.startswith(f"{prefix} ") or NEW_PREFIX_RE.match(base_title):
         return False, "already dated"
 
     if OLD_PREFIX_RE.match(base_title):
@@ -111,7 +106,6 @@ def maybe_prefix_transcript(
             return False, "already dated"
         base_title = OLD_PREFIX_RE.sub("", base_title, count=1).strip()
 
-    prefix = create_dt.strftime(DATE_FORMAT)
     new_title = f"{prefix} {base_title}"
 
     if not dry_run:
@@ -124,7 +118,10 @@ def maybe_prefix_transcript(
         with transcript_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         if preserve_mtime:
-            os.utime(transcript_path, (st.st_atime, st.st_mtime))
+            try:
+                os.utime(transcript_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            except OSError:
+                pass
 
     return True, new_title
 
@@ -148,14 +145,17 @@ def run_hook() -> int:
 
 def run_backfill(days: int | None, migrate: bool, dry_run: bool) -> int:
     claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
-    pattern = str(claude_dir / "projects" / "*" / "*.jsonl")
-    files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+    projects_dir = claude_dir / "projects"
+    if not projects_dir.is_dir():
+        print("Done: 0 updated, 0 skipped.")
+        return 0
+
+    files = sorted(projects_dir.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
     cutoff = (datetime.now().astimezone() - timedelta(days=days)) if days else None
 
     updated = 0
     skipped = 0
-    for f in files:
-        p = Path(f)
+    for p in files:
         if cutoff is not None:
             mtime = datetime.fromtimestamp(p.stat().st_mtime).astimezone()
             if mtime < cutoff:

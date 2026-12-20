@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-sessions"
+version = "0.1.0"
+description = "Standardized [DD/MM HH:MM] session naming hooks for Antigravity & Claude Code, plus a unified ai-sessions timeline CLI (with Kiro CLI support)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "reshdesu" }]
+
+[project.urls]
+Homepage = "https://github.com/reshdesu/agent-sessions"
+Repository = "https://github.com/reshdesu/agent-sessions"
+
+[project.scripts]
+ai-sessions = "agent_sessions.cli:main"
+agent-sessions-install = "agent_sessions.installer:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_sessions*"]

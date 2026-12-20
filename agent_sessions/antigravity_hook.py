@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
 """Antigravity lifecycle hook + helper to prefix conversation titles with a timestamp.
 
+Standalone zero-dependency script (copied to ~/.gemini/config/hooks/prefix-chat-date.py).
 Default format: `[DD/MM HH:MM] Title` (24-hour local creation time).
-Customize via `AI_SESSION_DATE_FORMAT` (strftime format, e.g. `[%Y-%m-%d %H:%M]`).
-
-Hook mode (PreInvocation):
-  - If ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are present in the hook
-    environment, renames the conversation directly with zero tool calls.
-  - Otherwise (when the hook runner omits those env vars), injects a one-time
-    systemMessage on invocationNum == 0 asking the top-level agent to run
-    `python3 ~/.gemini/config/hooks/prefix-chat-date.py --current`.
-  - Uses `<artifactDirectoryPath>/scratch/.date_prefix_done` as an idempotent
-    marker so subsequent turns short-circuit immediately.
-
-CLI modes:
-  --current                                   Prefix the current conversation.
-  --backfill [--include-archived] [--migrate] Prefix existing undated conversations.
+Customize via `AI_SESSION_DATE_FORMAT` (any Python strftime format).
 """
 
 from __future__ import annotations
@@ -34,15 +22,15 @@ import urllib.request
 DEFAULT_DATE_FORMAT = "[%d/%m %H:%M]"
 DATE_FORMAT = os.environ.get("AI_SESSION_DATE_FORMAT") or DEFAULT_DATE_FORMAT
 
-# Matches modern timestamp prefixes like `[20/12 18:04]` or `[2026-12-20 18:04]`
 NEW_PREFIX_RE = re.compile(
-    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\])(?:\s|$)"
+    r"^(?:\[\d{2}/\d{2} \d{2}:\d{2}\]|\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]|\[\d{2}/\d{2}/\d{2} \d{2}:\d{2}\])(?:\s|$)"
 )
-# Matches date-only or legacy prefixes for `--migrate`
 OLD_PREFIX_RE = re.compile(
     r"^(?:\[\d{2}/\d{2}/\d{2}(?:\s+\d{2}:\d{2})?\]|\d{2}/\d{2}/\d{2}|\[\d{4}-\d{2}-\d{2}\]|\d{4}-\d{2}-\d{2})(?:\s*-\s*|\s+)"
 )
-AGY_CONFIG_DIR = Path(os.environ.get("AGY_CONFIG_DIR") or (Path.home() / ".gemini" / "config")).expanduser()
+AGY_CONFIG_DIR = Path(
+    os.environ.get("AGY_CONFIG_DIR") or (Path.home() / ".gemini" / "config")
+).expanduser()
 DATE_CACHE_PATH = AGY_CONFIG_DIR / "hooks" / "agy-sessions-cache.json"
 
 
@@ -153,7 +141,10 @@ def compute_new_title(conv: dict, migrate: bool = False) -> tuple[str | None, st
     if not title:
         return None, "empty title"
 
-    if NEW_PREFIX_RE.match(title):
+    prefix = format_create_date(metadata.get("createTime"))
+
+    # Idempotent for any custom AI_SESSION_DATE_FORMAT as well as built-in formats
+    if title == prefix or title.startswith(f"{prefix} ") or NEW_PREFIX_RE.match(title):
         return None, "already dated"
 
     if OLD_PREFIX_RE.match(title):
@@ -161,7 +152,6 @@ def compute_new_title(conv: dict, migrate: bool = False) -> tuple[str | None, st
             return None, "already dated"
         title = OLD_PREFIX_RE.sub("", title, count=1).strip()
 
-    prefix = format_create_date(metadata.get("createTime"))
     return f"{prefix} {title}", "ok"
 
 
@@ -260,6 +250,15 @@ def run_backfill(include_archived: bool, migrate: bool, dry_run: bool) -> int:
     return 0
 
 
+def format_run_cmd(py_exe: str, script_path: str) -> str:
+    py_part = f'"{py_exe}"' if " " in py_exe else py_exe
+    script_part = f'"{script_path}"' if " " in script_path else script_path
+    if os.name == "nt" and py_part.startswith('"'):
+        # PowerShell requires `&` before a quoted executable path
+        return f"& {py_part} {script_part} --current"
+    return f"{py_part} {script_part} --current"
+
+
 def run_hook() -> int:
     try:
         raw = sys.stdin.read()
@@ -291,10 +290,12 @@ def run_hook() -> int:
         print(json.dumps({}))
         return 0
 
-    if invocation_num == 0:
+    # Allow retry on invocation 1 if Turn 1 finished before the auto-title was generated
+    should_inject = invocation_num == 0 or (invocation_num == 1 and marker is not None)
+    if should_inject:
         script_path = str(Path(__file__).resolve())
-        py_exe = sys.executable or "python3"
-        cmd = f'"{py_exe}" "{script_path}" --current' if (" " in py_exe or " " in script_path) else f"{py_exe} {script_path} --current"
+        py_exe = sys.executable or ("python" if os.name == "nt" else "python3")
+        cmd = format_run_cmd(py_exe, script_path)
         print(
             json.dumps(
                 {

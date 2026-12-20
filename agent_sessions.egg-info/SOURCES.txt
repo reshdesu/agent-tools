@@ -1,0 +1,13 @@
+LICENSE
+README.md
+pyproject.toml
+agent_sessions/__init__.py
+agent_sessions/antigravity_hook.py
+agent_sessions/claude_hook.py
+agent_sessions/cli.py
+agent_sessions/installer.py
+agent_sessions.egg-info/PKG-INFO
+agent_sessions.egg-info/SOURCES.txt
+agent_sessions.egg-info/dependency_links.txt
+agent_sessions.egg-info/entry_points.txt
+agent_sessions.egg-info/top_level.txt
