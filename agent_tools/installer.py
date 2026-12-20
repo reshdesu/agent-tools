@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Cross-platform installer/uninstaller for agent-sessions.
+"""Cross-platform installer/uninstaller for agent-tools.
 
 Works on Linux, macOS, WSL, and native Windows (Python 3 stdlib only).
 Uses `sys.executable` and resolved absolute paths in hook configs so hooks
 run reliably under both Unix shells and Windows `cmd /c`.
+
+Opt-in `--rules` copies clean-room `model-tiering.md` and `session-hygiene.md`
+into drop-in rule folders (`~/.gemini/config/rules/`, `~/.claude/rules/`,
+`~/.kiro/steering/`) without ever touching `~/.claude/CLAUDE.md`.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ import stat
 import sys
 
 PKG_DIR = Path(__file__).resolve().parent
+RULES_DIR = PKG_DIR / "rules"
+MANAGED_RULES = ("model-tiering.md", "session-hygiene.md")
 IS_WINDOWS = os.name == "nt"
 
 
@@ -26,7 +32,6 @@ def quote_cmd(parts: list[str]) -> str:
         return " ".join(shlex.quote(p) for p in parts)
     quoted = [f'"{p}"' if (" " in p or "\t" in p) else p for p in parts]
     cmd = " ".join(quoted)
-    # Wrap in outer quotes if both ends are quoted so `cmd /c` without `/s` doesn't strip them
     if len(quoted) > 1 and cmd.startswith('"') and cmd.endswith('"'):
         return f'"{cmd}"'
     return cmd
@@ -44,6 +49,10 @@ def agy_config_dir() -> Path:
 
 def claude_config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
+
+
+def kiro_config_dir() -> Path:
+    return Path(os.environ.get("KIRO_CONFIG_DIR") or (Path.home() / ".kiro")).expanduser()
 
 
 def cli_bin_dir() -> Path:
@@ -123,6 +132,30 @@ def install_claude() -> None:
     print(f"[ok] Installed Claude Code hook -> {dst}")
 
 
+def install_rules() -> None:
+    """Copy clean-room rules into detected tool drop-in dirs without touching CLAUDE.md."""
+    targets: list[tuple[str, Path]] = []
+    if agy_config_dir().is_dir():
+        targets.append(("Antigravity", agy_config_dir() / "rules"))
+    if claude_config_dir().is_dir():
+        targets.append(("Claude Code", claude_config_dir() / "rules"))
+    if kiro_config_dir().is_dir():
+        targets.append(("Kiro", kiro_config_dir() / "steering"))
+
+    if not targets:
+        print("[note] No ~/.gemini/config, ~/.claude, or ~/.kiro directories found for rules.")
+        return
+
+    for label, target_dir in targets:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in MANAGED_RULES:
+            src = RULES_DIR / name
+            dst = target_dir / name
+            if src.is_file():
+                shutil.copy2(src, dst)
+        print(f"[ok] Installed {label} rules -> {target_dir}")
+
+
 def install_cli() -> None:
     bin_dir = cli_bin_dir()
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -184,32 +217,38 @@ def uninstall() -> None:
             settings_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     (cc_cfg / "hooks" / "prefix-claude-date.py").unlink(missing_ok=True)
 
+    for rule_dir in (agy_cfg / "rules", cc_cfg / "rules", kiro_config_dir() / "steering"):
+        for name in MANAGED_RULES:
+            (rule_dir / name).unlink(missing_ok=True)
+
     bin_dir = cli_bin_dir()
     (bin_dir / "ai-sessions").unlink(missing_ok=True)
     (bin_dir / "ai-sessions.cmd").unlink(missing_ok=True)
-    print("Uninstalled agent-sessions hooks and CLI.")
+    print("Uninstalled agent-tools hooks, managed rules, and CLI.")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Install or uninstall agent-sessions hooks and the ai-sessions CLI."
+        description="Install or uninstall agent-tools hooks, optional rules, and the ai-sessions CLI."
     )
     parser.add_argument("--antigravity", action="store_true", help="Install Antigravity hook")
     parser.add_argument("--claude", action="store_true", help="Install Claude Code hook")
     parser.add_argument("--cli", action="store_true", help="Install standalone ai-sessions script into ~/.local/bin")
     parser.add_argument("--hooks-only", action="store_true", help="Install only Antigravity/Claude hooks (useful with `uv tool install`)")
-    parser.add_argument("--all", action="store_true", help="Install all components regardless of detected dirs")
-    parser.add_argument("--uninstall", action="store_true", help="Remove installed hooks and CLI")
+    parser.add_argument("--rules", action="store_true", help="Install opt-in clean-room rules into detected rule/steering dirs")
+    parser.add_argument("--all", action="store_true", help="Install hooks, CLI, and rules")
+    parser.add_argument("--uninstall", action="store_true", help="Remove installed hooks, managed rules, and CLI")
     args = parser.parse_args()
 
     if args.uninstall:
         uninstall()
         return 0
 
-    explicit = args.antigravity or args.claude or args.cli or args.all or args.hooks_only
+    explicit = args.antigravity or args.claude or args.cli or args.all or args.hooks_only or args.rules
     do_agy = args.all or args.antigravity or ((not explicit or args.hooks_only) and agy_config_dir().is_dir())
     do_cc = args.all or args.claude or ((not explicit or args.hooks_only) and claude_config_dir().is_dir())
     do_cli = args.all or args.cli or (not explicit)
+    do_rules = args.all or args.rules
 
     if do_agy:
         install_antigravity()
@@ -217,6 +256,8 @@ def main() -> int:
         install_claude()
     if do_cli:
         install_cli()
+    if do_rules:
+        install_rules()
 
     print("Done! Try running: ai-sessions")
     return 0

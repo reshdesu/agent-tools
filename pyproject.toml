@@ -3,21 +3,24 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-sessions"
-version = "0.1.0"
-description = "Standardized [DD/MM HH:MM] session naming hooks for Antigravity & Claude Code, plus a unified ai-sessions timeline CLI (with Kiro CLI support)."
+name = "agent-tools"
+version = "0.2.0"
+description = "Work-safe, zero-dependency toolkit for Antigravity, Claude Code & Kiro CLI: timestamped session hooks, unified ai-sessions timeline CLI, and opt-in clean-room agent rules."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [{ name = "reshdesu" }]
 
 [project.urls]
-Homepage = "https://github.com/reshdesu/agent-sessions"
-Repository = "https://github.com/reshdesu/agent-sessions"
+Homepage = "https://github.com/reshdesu/agent-tools"
+Repository = "https://github.com/reshdesu/agent-tools"
 
 [project.scripts]
-ai-sessions = "agent_sessions.cli:main"
-agent-sessions-install = "agent_sessions.installer:main"
+ai-sessions = "agent_tools.cli:main"
+agent-tools-install = "agent_tools.installer:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_sessions*"]
+include = ["agent_tools*"]
+
+[tool.setuptools.package-data]
+agent_tools = ["rules/*.md"]

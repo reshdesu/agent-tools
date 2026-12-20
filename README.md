@@ -1,106 +1,97 @@
-# agent-sessions
+# agent-tools
 
-Standardized `[DD/MM HH:MM]` session naming across **Antigravity** and **Claude Code**, plus a unified terminal timeline (`ai-sessions`) that also reads **Kiro CLI** sessions.
+Work-safe, zero-dependency toolkit for **Antigravity**, **Claude Code**, and **Kiro CLI**:
+- Standardized `[DD/MM HH:MM]` session naming hooks
+- Unified terminal timeline (`ai-sessions`) across all three tools
+- Opt-in clean-room agent rules (`model-tiering.md`, `session-hygiene.md`) for personal or work machines
 
-Zero runtime dependencies — pure Python 3 standard library. Works on **Linux**, **macOS**, **WSL**, and **native Windows**.
+Pure Python 3 standard library. Works on **Linux**, **macOS**, **WSL**, and **native Windows**. MIT licensed.
 
 ## Support matrix
 
-| Tool | Auto-naming hook | Unified `ai-sessions` timeline | Backfill | Where it lives |
+| Tool | Auto-naming hook | Unified `ai-sessions` timeline | Backfill | Opt-in `--rules` |
 | :--- | :---: | :---: | :---: | :--- |
-| **Antigravity** | Yes (`PreInvocation`) | Yes (`AGY`) | Yes | `agent_sessions/antigravity_hook.py` + `cli.py` |
-| **Claude Code** | Yes (`Stop`) | Yes (`CC`) | Yes | `agent_sessions/claude_hook.py` + `cli.py` |
-| **Kiro CLI** | — *(read-only SQLite)* | Yes (`KIRO`) | — | `agent_sessions/cli.py` |
+| **Antigravity** | Yes (`PreInvocation`) | Yes (`AGY`) | Yes | `~/.gemini/config/rules/` |
+| **Claude Code** | Yes (`Stop`) | Yes (`CC`) | Yes | `~/.claude/rules/` *(never touches `CLAUDE.md`)* |
+| **Kiro CLI** | — *(read-only SQLite)* | Yes (`KIRO`) | — | `~/.kiro/steering/` |
 
 ## Quick install
 
 ### Option A: One-line with `uv` (recommended)
 
 ```bash
-uv tool install git+https://github.com/reshdesu/agent-sessions
-agent-sessions-install --hooks-only
+uv tool install git+https://github.com/reshdesu/agent-tools
+agent-tools-install --hooks-only          # add --rules to also drop in clean-room rules
 ```
 
 Or try the timeline CLI without installing anything:
 
 ```bash
-uvx --from git+https://github.com/reshdesu/agent-sessions ai-sessions
+uvx --from git+https://github.com/reshdesu/agent-tools ai-sessions
 ```
 
 ### Option B: Clone & run `install.py` (zero dependencies)
 
 ```bash
-git clone https://github.com/reshdesu/agent-sessions.git
-cd agent-sessions
-python3 install.py        # Windows: python install.py
+git clone https://github.com/reshdesu/agent-tools.git
+cd agent-tools
+python3 install.py                        # Windows: python install.py
 ```
 
-`install.py` / `agent-sessions-install` safely merges into existing `hooks.json` and `settings.json` (saving `.json.bak` backups first) and writes resolved paths using your Python executable so hooks work on Unix shells and Windows `cmd /c`. On native Windows, add `%USERPROFILE%\.local\bin` to `PATH` if it isn't already.
-
-Install individual components or uninstall cleanly:
+By default, `install.py` is **non-invasive** — it installs only the session hooks and `ai-sessions` CLI (backing up `.json.bak` first). Pass `--rules` (or `--all`) to also drop in the clean-room rules, or `--uninstall` to remove everything cleanly:
 
 ```bash
-python3 install.py --antigravity
-python3 install.py --claude
-python3 install.py --cli
-python3 install.py --uninstall
+python3 install.py --rules                # opt-in clean-room rules only
+python3 install.py --all                  # hooks + CLI + rules
+python3 install.py --uninstall            # cleanly removes hooks, managed rules & CLI
 ```
 
-## What it does
+*(On native Windows, add `%USERPROFILE%\.local\bin` to `PATH` if it isn't already.)*
 
-1. **Antigravity auto-naming** (`~/.gemini/config/hooks/prefix-chat-date.py`)
-   - Automatically prepends each chat's local creation time (`[20/12 18:02] Title`) to new Antigravity conversations without clobbering auto-generated titles or touching subagents.
-   - Works around Antigravity's hook runner omitting `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`: on Turn 1 (with a retry on Turn 2 if the auto-title wasn't ready yet), the `PreInvocation` hook injects a one-time `systemMessage` asking the top-level agent to silently run `--current` via `run_command` (where those env vars *are* set), then writes a scratch marker so subsequent turns short-circuit with zero overhead.
-   - Keeps a lightweight local snapshot (`~/.gemini/config/hooks/agy-sessions-cache.json`) so `ai-sessions` works from any regular terminal. *(Note: right after install, Antigravity chats appear in standalone `ai-sessions` once at least one Antigravity chat turn or `--backfill` has populated that cache.)*
+## What's included
 
-2. **Claude Code auto-naming** (`~/.claude/hooks/prefix-claude-date.py`)
-   - Registers a `Stop` hook in `~/.claude/settings.json`.
-   - Reads the session's creation timestamp and latest `ai-title` / `custom-title` from `transcript_path` and appends a `custom-title` record (`[DD/MM HH:MM] Title`) so `claude --resume` matches Antigravity's sidebar.
+### 1. Session naming hooks
+- **Antigravity** (`~/.gemini/config/hooks/prefix-chat-date.py`): Prepends each chat's local creation time (`[20/12 18:02] Title`) via `ConversationService`, skipping subagents and already-dated chats. Keeps a local snapshot (`agy-sessions-cache.json`) so `ai-sessions` works from any terminal after the first chat turn or backfill.
+- **Claude Code** (`~/.claude/hooks/prefix-claude-date.py`): Appends a `custom-title` record (`[20/12 18:02] Title`) on `Stop` so `claude --resume` matches Antigravity's sidebar.
 
-3. **Unified session timeline** (`ai-sessions`)
-   - Lists **Antigravity** (`AGY`), **Claude Code** (`CC`), and **Kiro CLI** (`KIRO`, read-only from `data.sqlite3`) sessions together, sorted newest-first by last activity, with project names and resume commands.
-   - Automatically includes `/YY` (e.g. `[20/12/26 18:02]`) for sessions from a prior year while keeping current-year timestamps compact (`[01/01 09:00]`).
+### 2. Unified session timeline (`ai-sessions`)
+Lists **Antigravity** (`AGY`), **Claude Code** (`CC`), and **Kiro CLI** (`KIRO`) sessions sorted newest-first, automatically adding `/YY` for prior-year sessions:
 
 ```text
 [20/12 18:02]     AGY   mentat          Carbon Branch Rebase And Screen
 [20/12 16:02]     AGY   mentat          SLIM_TOOLS Sprint and Hinge Screen
-[20/12 14:21]     AGY   mentat          Slim Tools Sprint Phase 1
 [19/12 13:58]     CC    mentat          Local session (from a project)  claude --resume 3ffdfa34
-[18/12 10:29]     CC    mentat          Try mentat on the phone over Tailscale  claude --resume 03d4ad04
 ```
-
-## Usage
-
-### Unified CLI
 
 ```bash
 ai-sessions                    # Last 20 sessions across AGY + CC + KIRO
-ai-sessions -p mentat          # Filter by project or title
+ai-sessions -p my-repo         # Filter by project or title
 ai-sessions --tool cc -n 30    # Claude Code sessions only
 ai-sessions --tool agy -a      # Antigravity sessions, including archived
 ai-sessions --tool kiro        # Kiro CLI sessions only
 ```
 
-### Backfilling existing sessions
+### 3. Opt-in clean-room rules (`--rules`)
+Work-safe, portable Markdown rules with zero internal model codenames or project-specific gates:
+- **`model-tiering.md`**: Effort/risk dispatch matrix using generic capability tiers (`Fast` / `Standard` / `Frontier`), `<=15`-line inline edit floor, and `2×` failure escalation.
+- **`session-hygiene.md`**: Fresh-chat rotation triggers (post-compaction, phase pivot, `~25`-turn ceiling), copy-paste handoff block, and background-task checks.
 
-- **Claude Code** (run from any terminal; preserves file `mtime` so resume order stays intact):
+## Backfilling & customization
+
+- **Claude Code backfill** (preserves file `mtime`):
   ```bash
   python3 ~/.claude/hooks/prefix-claude-date.py --backfill --days 14 --dry-run
   python3 ~/.claude/hooks/prefix-claude-date.py --backfill --days 14
   ```
-- **Antigravity** (ask Antigravity in any chat to run this, since `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are only set inside agent shells):
+- **Antigravity backfill** (ask Antigravity in any chat to run):
   ```bash
   python3 ~/.gemini/config/hooks/prefix-chat-date.py --backfill --include-archived
   ```
-
-### Customizing format & Windows + WSL split setups
-
-- **Timestamp format** (any Python `strftime` string, default `[%d/%m %H:%M]`):
+- **Custom timestamp format** (any Python `strftime` string, default `[%d/%m %H:%M]`):
   ```bash
   export AI_SESSION_DATE_FORMAT="[%Y-%m-%d %H:%M]"
   ```
-  *(Note: setting this in `.bashrc`/`.zshrc` affects terminal tools; for GUI-launched Antigravity, set it in your OS/user session environment.)*
-- **Split Windows + WSL** (e.g., Antigravity on Windows host + Claude Code inside WSL):
+- **Split Windows + WSL setups**:
   ```bash
   export AGY_CONFIG_DIR="/mnt/c/Users/<you>/.gemini/config"
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
