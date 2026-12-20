@@ -19,9 +19,18 @@ Pure Python 3 standard library. Works on **Linux**, **macOS**, **WSL**, and **na
 
 ### Option A: One-line with `uv` (recommended)
 
+**Install everything (CLI + hooks + clean-room rules):**
+
 ```bash
 uv tool install git+https://github.com/reshdesu/agent-tools
-agent-tools-install --hooks-only          # add --rules to also drop in clean-room rules
+agent-tools-install --hooks-only --rules
+```
+
+**Install CLI + hooks only (no rules):**
+
+```bash
+uv tool install git+https://github.com/reshdesu/agent-tools
+agent-tools-install --hooks-only
 ```
 
 Or try the timeline CLI without installing anything:
@@ -35,14 +44,14 @@ uvx --from git+https://github.com/reshdesu/agent-tools ai-sessions
 ```bash
 git clone https://github.com/reshdesu/agent-tools.git
 cd agent-tools
-python3 install.py                        # Windows: python install.py
+python3 install.py --all                  # everything: hooks + CLI + rules (Windows: python install.py --all)
 ```
 
-By default, `install.py` is **non-invasive** — it installs only the session hooks and `ai-sessions` CLI (backing up `.json.bak` first). Pass `--rules` (or `--all`) to also drop in the clean-room rules, or `--uninstall` to remove everything cleanly:
+Or install only the pieces you want:
 
 ```bash
-python3 install.py --rules                # opt-in clean-room rules only
-python3 install.py --all                  # hooks + CLI + rules
+python3 install.py                        # hooks + CLI only (non-invasive default)
+python3 install.py --rules                # clean-room rules only
 python3 install.py --uninstall            # cleanly removes hooks, managed rules & CLI
 ```
 
