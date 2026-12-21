@@ -34,6 +34,9 @@ AGY_CONFIG_DIR = Path(
 CLAUDE_CONFIG_DIR = Path(
     os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")
 ).expanduser()
+KIRO_CONFIG_DIR = Path(
+    os.environ.get("KIRO_CONFIG_DIR") or (Path.home() / ".kiro")
+).expanduser()
 AGY_CACHE_PATH = AGY_CONFIG_DIR / "hooks" / "agy-sessions-cache.json"
 
 PREFIX_RE = re.compile(
@@ -358,11 +361,52 @@ def open_sqlite_readonly(db_path: Path) -> sqlite3.Connection:
         return sqlite3.connect(str(resolved), timeout=1.0)
 
 
+def load_kiro_v3_sessions(max_scan: int = 80) -> list[dict]:
+    """Load Kiro CLI v3 (KAS) JSON sessions from ~/.kiro/sessions/*/*.json."""
+    sessions_dir = KIRO_CONFIG_DIR / "sessions"
+    if not sessions_dir.is_dir():
+        return []
+    candidates = list(sessions_dir.glob("*/*.json")) + list(sessions_dir.glob("*.json"))
+    files = sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True)[:max_scan]
+    out = []
+    for p in files:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        session_id = str(data.get("session_id") or p.stem).strip()
+        if not session_id:
+            continue
+        mtime_dt = datetime.fromtimestamp(p.stat().st_mtime).astimezone()
+        create_dt = parse_iso_local(data.get("created_at")) or mtime_dt
+        update_dt = parse_iso_local(data.get("updated_at")) or create_dt
+        cwd_val = str(data.get("cwd") or "").strip()
+        proj = path_basename(cwd_val) if cwd_val else "-"
+        raw_title = str(data.get("title") or "").strip() or "(kiro session)"
+        title = strip_known_prefix(raw_title, create_dt) or "(kiro session)"
+        out.append(
+            {
+                "tool": "KIRO",
+                "id": session_id,
+                "project": proj,
+                "title": title,
+                "create_dt": create_dt,
+                "sort_dt": update_dt,
+                "archived": False,
+            }
+        )
+    return out
+
+
 def load_kiro_sessions(max_scan: int = 50) -> list[dict]:
+    out = load_kiro_v3_sessions(max_scan=max_scan)
+    seen_ids = {s["id"] for s in out}
+
     db_path = default_kiro_data_dir() / "data.sqlite3"
     if not db_path.is_file():
-        return []
-    out = []
+        return out
     try:
         con = open_sqlite_readonly(db_path)
         try:
@@ -374,9 +418,12 @@ def load_kiro_sessions(max_scan: int = 50) -> list[dict]:
         finally:
             con.close()
     except Exception:
-        return []
+        return out
 
     for key, conv_id, value, created_ms, updated_ms in rows:
+        cid = str(conv_id)
+        if cid in seen_ids:
+            continue
         try:
             create_dt = datetime.fromtimestamp(created_ms / 1000.0, tz=timezone.utc).astimezone()
             update_dt = datetime.fromtimestamp(updated_ms / 1000.0, tz=timezone.utc).astimezone()
@@ -387,7 +434,7 @@ def load_kiro_sessions(max_scan: int = 50) -> list[dict]:
         out.append(
             {
                 "tool": "KIRO",
-                "id": str(conv_id),
+                "id": cid,
                 "project": proj,
                 "title": title,
                 "create_dt": create_dt,

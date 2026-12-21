@@ -13,7 +13,7 @@ Pure Python 3 standard library. Works on **Linux**, **macOS**, **WSL**, and **na
 | :--- | :---: | :---: | :---: | :--- |
 | **Antigravity** | Yes (`PreInvocation`) | Yes (`AGY`) | Yes | `~/.gemini/config/rules/` |
 | **Claude Code** | Yes (`Stop`) | Yes (`CC`) | Yes | `~/.claude/rules/` *(never touches `CLAUDE.md`)* |
-| **Kiro CLI** | — *(read-only SQLite)* | Yes (`KIRO`) | — | `~/.kiro/steering/` |
+| **Kiro CLI** | — *(read-only v3 JSON + v2 SQLite)* | Yes (`KIRO`) | — | `~/.kiro/steering/` |
 
 ## Quick install
 
