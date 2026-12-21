@@ -532,17 +532,31 @@ def load_kiro_v3_sessions(max_scan: int = 80) -> list[dict]:
         raw_title = str(data.get("title") or "").strip() or "(kiro session)"
         title = strip_known_prefix(raw_title, create_dt) or "(kiro session)"
 
-        state = data.get("session_state") or {}
-        conv_meta = state.get("conversation_metadata") or {}
-        turns_list = conv_meta.get("user_turn_metadatas") or []
+        state = data.get("session_state") if isinstance(data.get("session_state"), dict) else {}
+        conv_meta = (
+            state.get("conversation_metadata")
+            if isinstance(state.get("conversation_metadata"), dict)
+            else {}
+        )
+        turns_list = conv_meta.get("user_turn_metadatas")
         turns = len(turns_list) if isinstance(turns_list, list) and turns_list else None
-        last_ctx = conv_meta.get("last_context_usage") or {}
+        last_ctx = (
+            conv_meta.get("last_context_usage")
+            if isinstance(conv_meta.get("last_context_usage"), dict)
+            else {}
+        )
         ctx_pct = last_ctx.get("percentage")
-        model = str(
-            last_ctx.get("model_id")
-            or (state.get("rts_model_state") or {}).get("model_info", {}).get("model_id")
-            or ""
-        ).strip()
+        rts_state = (
+            state.get("rts_model_state")
+            if isinstance(state.get("rts_model_state"), dict)
+            else {}
+        )
+        model_info = (
+            rts_state.get("model_info")
+            if isinstance(rts_state.get("model_info"), dict)
+            else {}
+        )
+        model = str(last_ctx.get("model_id") or model_info.get("model_id") or "").strip()
 
         out.append(
             {
