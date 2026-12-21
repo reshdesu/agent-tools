@@ -152,7 +152,10 @@ def install_rules() -> None:
             src = RULES_DIR / name
             dst = target_dir / name
             if src.is_file():
-                shutil.copy2(src, dst)
+                content = src.read_text(encoding="utf-8")
+                if label == "Antigravity" and not content.startswith("---\n"):
+                    content = "---\ntrigger: always_on\n---\n\n" + content
+                dst.write_text(content, encoding="utf-8")
         print(f"[ok] Installed {label} rules -> {target_dir}")
 
 
