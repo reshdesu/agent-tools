@@ -19,18 +19,16 @@ Pure Python 3 standard library. Works on **Linux**, **macOS**, **WSL**, and **na
 
 ### Option A: One-line with `uv` (recommended)
 
-**Install everything (CLI + hooks + clean-room rules):**
+**Install or update everything (CLI + hooks + clean-room rules):**
 
 ```bash
-uv tool install git+https://github.com/reshdesu/agent-tools
-agent-tools-install --hooks-only --rules
+uv tool install --reinstall git+https://github.com/reshdesu/agent-tools && agent-tools-install --hooks-only --rules
 ```
 
-**Install CLI + hooks only (no rules):**
+**Install or update CLI + hooks only (no rules):**
 
 ```bash
-uv tool install git+https://github.com/reshdesu/agent-tools
-agent-tools-install --hooks-only
+uv tool install --reinstall git+https://github.com/reshdesu/agent-tools && agent-tools-install --hooks-only
 ```
 
 Or try the timeline CLI without installing anything:
@@ -104,6 +102,7 @@ Work-safe, portable Markdown rules with zero internal model codenames or project
   ```bash
   export AGY_CONFIG_DIR="/mnt/c/Users/<you>/.gemini/config"
   export CLAUDE_CONFIG_DIR="$HOME/.claude"
+  export KIRO_CONFIG_DIR="$HOME/.kiro"
   export KIRO_DATA_DIR="$HOME/.local/share/kiro-cli"
   ```
 
