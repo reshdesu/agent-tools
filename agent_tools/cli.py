@@ -645,6 +645,7 @@ def main() -> int:
     parser.add_argument("-a", "--all", action="store_true", help="Include archived Antigravity chats")
     parser.add_argument("-c", "--compact", action="store_true", help="Single-line compact view (omit metadata line)")
     parser.add_argument("--json", dest="as_json", action="store_true", help="Output structured JSON")
+    parser.add_argument("--version", action="version", version="agent-tools 0.3.0")
     args = parser.parse_args()
 
     sessions: list[dict] = []
