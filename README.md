@@ -62,17 +62,25 @@ python3 install.py --uninstall            # cleanly removes hooks, managed rules
 - **Claude Code** (`~/.claude/hooks/prefix-claude-date.py`): Appends a `custom-title` record (`[20/12 18:02] Title`) on `Stop` so `claude --resume` matches Antigravity's sidebar.
 
 ### 2. Unified session timeline (`ai-sessions`)
-Lists **Antigravity** (`AGY`), **Claude Code** (`CC`), and **Kiro CLI** (`KIRO`) sessions sorted newest-first, automatically adding `/YY` for prior-year sessions:
+Lists **Antigravity** (`AGY`), **Claude Code** (`CC`), and **Kiro CLI** (`KIRO`) sessions sorted newest-first, showing last-active age, project folder path, git branch, model, turn count, context %, and resume commands by default (with automatic `/YY` for prior-year sessions):
 
 ```text
-[20/12 18:02]     AGY   mentat          Carbon Branch Rebase And Screen
-[20/12 16:02]     AGY   mentat          SLIM_TOOLS Sprint and Hinge Screen
-[19/12 13:58]     CC    mentat          Local session (from a project)  claude --resume 3ffdfa34
+Today (3)
+[21/12 13:12]  AGY    21m  mentat       Morning Briefing and M1 Gate Status ★
+               └─ ~/development/mentat @main
+[21/12 13:23]  KIRO   12m  my-repo      Investigate failing build
+               └─ ~/development/my-repo · sonnet-4.5 · 4t · 12% ctx → kiro-cli --resume-id 80a93d33-...
+
+This Week (2)
+[19/12 13:58]  CC      2d  mentat       Local session (from a project)
+               └─ ~/development/mentat @main · opus-4-5 · 14t → claude --resume 3ffdfa34
 ```
 
 ```bash
-ai-sessions                    # Last 20 sessions across AGY + CC + KIRO
-ai-sessions -p my-repo         # Filter by project or title
+ai-sessions                    # Last 20 sessions across AGY + CC + KIRO (with folder & metadata)
+ai-sessions -c                 # Compact single-line view
+ai-sessions --json             # Structured JSON output for scripts / jq
+ai-sessions -p my-repo         # Filter by project, path, or title
 ai-sessions --tool cc -n 30    # Claude Code sessions only
 ai-sessions --tool agy -a      # Antigravity sessions, including archived
 ai-sessions --tool kiro        # Kiro CLI sessions only
